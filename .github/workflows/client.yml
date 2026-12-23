@@ -1,0 +1,75 @@
+name: Client core build
+
+on:
+  push:
+    branches:
+      - codex/coop-pretrain-ci
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  coop-core:
+    if: github.repository == 'binglang001/spirenet'
+    runs-on: windows-2025
+    env:
+      DOTNET_SDK_VERSION: '9.0.201'
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE: 'true'
+
+    steps:
+      - name: Check out pushed commit
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Verify commit and whitespace
+        shell: pwsh
+        run: |
+          $head = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $head -ne $env:GITHUB_SHA) {
+            throw "Expected commit $env:GITHUB_SHA, found '$head'."
+          }
+          git diff --check 'HEAD^1' HEAD --
+          if ($LASTEXITCODE -ne 0) {
+            throw 'Commit diff check failed.'
+          }
+
+      - name: Set up .NET SDK
+        uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          dotnet-version: ${{ env.DOTNET_SDK_VERSION }}
+
+      # 公开构建仅覆盖不依赖游戏或私有词表的联机核心。
+      - name: Build Coop core in Release
+        shell: pwsh
+        run: |
+          $sdkConfig = Join-Path $env:GITHUB_WORKSPACE 'global.json'
+          if (Test-Path -LiteralPath $sdkConfig) {
+            throw 'Expected no repository global.json.'
+          }
+          $source = Join-Path $env:RUNNER_TEMP 'coop-nuget-source'
+          $env:NUGET_PACKAGES = Join-Path $env:RUNNER_TEMP 'coop-nuget-packages'
+          New-Item -ItemType Directory -Path $source, $env:NUGET_PACKAGES | Out-Null
+
+          try {
+            @{ sdk = @{ version = $env:DOTNET_SDK_VERSION; rollForward = 'disable' } } |
+              ConvertTo-Json | Set-Content -LiteralPath $sdkConfig -Encoding utf8NoBOM
+            $sdk = dotnet --version
+            if ($LASTEXITCODE -ne 0 -or $sdk -ne $env:DOTNET_SDK_VERSION) {
+              throw "Expected .NET SDK $env:DOTNET_SDK_VERSION, found '$sdk'."
+            }
+            dotnet build -c Release client/Coop/Coop.csproj --source $source -p:NuGetAudit=false
+            if ($LASTEXITCODE -ne 0) {
+              throw 'Coop core build failed.'
+            }
+          }
+          finally {
+            Remove-Item -LiteralPath $sdkConfig
+          }
